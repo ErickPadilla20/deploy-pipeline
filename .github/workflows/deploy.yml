@@ -51,6 +51,9 @@ jobs:
         with:
           node-version: "22"
 
+      # El builder de Python de Vercel instala dependencias con uv
+      - uses: astral-sh/setup-uv@v6
+
       - name: Instalar Vercel CLI
         run: npm install --global vercel@latest
 
