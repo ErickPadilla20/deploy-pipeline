@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 START_TIME = time.time()
 _BUILD_INFO = Path(__file__).with_name("build_info.txt")  # lo escribe CI antes de construir
@@ -28,6 +28,15 @@ APP_ENV = os.getenv("APP_ENV") or os.getenv("VERCEL_ENV") or "local"
 PLATFORM = "vercel" if os.getenv("VERCEL") else "container"
 
 app = FastAPI(title="deploy-pipeline demo", version=GIT_SHA[:7])
+
+
+@app.middleware("http")
+async def no_cache_for_probes(request: Request, call_next):
+    """/health y /version nunca se cachean: el pipeline necesita la respuesta real."""
+    response = await call_next(request)
+    if request.url.path in ("/health", "/version"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/")

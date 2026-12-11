@@ -43,3 +43,9 @@ def test_build_info_file(monkeypatch, tmp_path):
         assert r["build_time"] == "2026-01-01T00:00:00Z"
     finally:
         info.unlink()
+
+
+def test_probes_are_not_cached(monkeypatch):
+    client = make_client(monkeypatch)
+    assert client.get("/version").headers["cache-control"] == "no-store"
+    assert client.get("/health").headers["cache-control"] == "no-store"
