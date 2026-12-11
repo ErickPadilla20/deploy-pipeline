@@ -1,9 +1,0 @@
-# Vercel solo necesita app/ y pyproject.toml; el contenedor se construye y prueba en CI
-Dockerfile
-.dockerignore
-infra
-tests
-scripts
-docs
-requirements-dev.txt
-*.md
