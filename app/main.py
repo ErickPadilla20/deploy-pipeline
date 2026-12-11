@@ -42,7 +42,14 @@ async def no_cache_for_probes(request: Request, call_next):
 
 @app.get("/")
 def root():
-    return {"service": "deploy-pipeline", "env": APP_ENV, "platform": PLATFORM, "version": GIT_SHA[:7]}
+    return {
+        "service": "deploy-pipeline",
+        "env": APP_ENV,
+        "platform": PLATFORM,
+        "version": GIT_SHA[:7],
+        "links": {"health": "/health", "version": "/version", "docs": "/docs"},
+        "source": "https://github.com/ErickPadilla20/deploy-pipeline",
+    }
 
 
 @app.get("/health")

@@ -54,3 +54,8 @@ def test_probes_are_not_cached(monkeypatch):
 def test_version_header_on_every_response(monkeypatch):
     client = make_client(monkeypatch, sha="cafebabe99")
     assert client.get("/").headers["x-app-version"] == "cafebab"
+
+
+def test_root_lists_endpoints(monkeypatch):
+    links = make_client(monkeypatch).get("/").json()["links"]
+    assert set(links) == {"health", "version", "docs"}
