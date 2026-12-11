@@ -4,6 +4,21 @@ Pipeline de despliegue con **Docker**, infraestructura como código con **Terraf
 
 **Objetivo:** despliegue reproducible en **menos de 10 minutos** desde un commit a `main`, medido automáticamente en cada ejecución.
 
+**Demo:** https://deploy-pipeline-zerorypers-projects.vercel.app · [`/version`](https://deploy-pipeline-zerorypers-projects.vercel.app/version) · [`/docs`](https://deploy-pipeline-zerorypers-projects.vercel.app/docs)
+
+## Resultados (11 de diciembre de 2026)
+
+7 despliegues consecutivos a producción, cada uno disparado por un commit real a `main`:
+
+| Métrica | Valor |
+|---|---|
+| Commit → producción, mediana | **1 min 17 s** |
+| Commit → producción, p90 / máximo | 1 min 21 s / 1 min 22 s |
+| Dentro de la meta (< 10 min) | **7 / 7** |
+| Producción sirve el SHA exacto del commit | 7 / 7 (verificado por el pipeline) |
+
+Los dos primeros intentos fallaron por configuración del pipeline (faltaba `uv` en el runner y un `.vercelignore` chocaba con el bundle); en ambos casos producción no se tocó, porque Vercel solo publica un despliegue cuando termina bien.
+
 ## Arquitectura
 
 ```mermaid
