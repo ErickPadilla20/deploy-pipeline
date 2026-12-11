@@ -36,6 +36,7 @@ async def no_cache_for_probes(request: Request, call_next):
     response = await call_next(request)
     if request.url.path in ("/health", "/version"):
         response.headers["Cache-Control"] = "no-store"
+    response.headers["X-App-Version"] = GIT_SHA[:7]
     return response
 
 

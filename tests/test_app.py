@@ -49,3 +49,8 @@ def test_probes_are_not_cached(monkeypatch):
     client = make_client(monkeypatch)
     assert client.get("/version").headers["cache-control"] == "no-store"
     assert client.get("/health").headers["cache-control"] == "no-store"
+
+
+def test_version_header_on_every_response(monkeypatch):
+    client = make_client(monkeypatch, sha="cafebabe99")
+    assert client.get("/").headers["x-app-version"] == "cafebab"
