@@ -28,7 +28,11 @@ BUILD_TIME = os.getenv("BUILD_TIME") or _info.get("BUILD_TIME") or "unknown"
 APP_ENV = os.getenv("APP_ENV") or os.getenv("VERCEL_ENV") or "local"
 PLATFORM = "vercel" if os.getenv("VERCEL") else "container"
 
-app = FastAPI(title="deploy-pipeline demo", version=GIT_SHA[:7])
+app = FastAPI(
+    title="deploy-pipeline demo",
+    version=GIT_SHA[:7],
+    description="Servicio de ejemplo: cada commit a main llega a producción por el pipeline de CI/CD.",
+)
 
 
 @app.middleware("http")
