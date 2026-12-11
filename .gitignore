@@ -3,11 +3,10 @@ __pycache__/
 .pytest_cache/
 .venv/
 .ruff_cache/
+.vercel/
 # Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfvars
-!example.tfvars
-.terraform.lock.hcl.bak
 crash.log

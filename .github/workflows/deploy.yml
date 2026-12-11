@@ -13,8 +13,11 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # OIDC hacia AWS
-  actions: read   # leer la hora de inicio del run para las métricas
+  actions: read # leer la hora de inicio del run para las métricas
+
+env:
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
 jobs:
   quality-gate:
@@ -26,67 +29,47 @@ jobs:
     environment:
       name: production
       url: ${{ vars.APP_URL }}
-    env:
-      IMAGE_TAG: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Credenciales AWS (OIDC, sin llaves)
-        uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/setup-python@v5
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          python-version: "3.12"
 
-      - name: Login a ECR
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build & push de la imagen (tag = SHA del commit)
-        uses: docker/build-push-action@v6
+      - uses: actions/setup-node@v4
         with:
-          context: .
-          push: true
-          tags: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-            BUILD_TIME=${{ github.event.head_commit.timestamp }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          node-version: "22"
 
-      - name: Descargar task definition actual
+      - name: Instalar Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Grabar el commit dentro del build
         run: |
-          aws ecs describe-task-definition \
-            --task-definition "${{ vars.TASK_FAMILY }}" \
-            --query taskDefinition > task-definition.json
+          printf 'GIT_SHA=%s\nBUILD_TIME=%s\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > app/build_info.txt
+          cat app/build_info.txt
 
-      - name: Apuntar la task definition a la nueva imagen
-        id: render
-        uses: aws-actions/amazon-ecs-render-task-definition@v1
-        with:
-          task-definition: task-definition.json
-          container-name: app
-          image: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+      - name: Traer configuración del proyecto
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
 
-      - name: Desplegar en ECS y esperar estabilidad
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-        with:
-          task-definition: ${{ steps.render.outputs.task-definition }}
-          cluster: ${{ vars.ECS_CLUSTER }}
-          service: ${{ vars.ECS_SERVICE }}
-          wait-for-service-stability: true
-          wait-for-minutes: 9
+      - name: Build
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Desplegar a producción
+        id: deploy
+        run: |
+          url=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
+          echo "deployment_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment: $url"
 
       - name: Verificar que producción sirve ESTE commit
         run: |
           for i in $(seq 1 30); do
             served=$(curl -fsS "${{ vars.APP_URL }}/version" | jq -r .git_sha || true)
             echo "intento $i: producción sirve ${served:-<sin respuesta>}"
-            if [ "$served" = "${{ github.sha }}" ]; then exit 0; fi
+            if [ "$served" = "$GITHUB_SHA" ]; then exit 0; fi
             sleep 5
           done
-          echo "::error::Producción no sirve ${{ github.sha }}"
+          echo "::error::Producción no sirve $GITHUB_SHA"
           exit 1
 
       - name: Medir tiempo commit → producción
@@ -98,8 +81,7 @@ jobs:
         run: |
           end=$(date -u +%s)
           run_start=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .run_started_at)
-          start_run=$(date -u -d "$run_start" +%s)
-          pipeline_s=$((end - start_run))
+          pipeline_s=$((end - $(date -u -d "$run_start" +%s)))
           if [ -n "$COMMIT_TS" ]; then
             commit_s=$((end - $(date -u -d "$COMMIT_TS" +%s)))
           else

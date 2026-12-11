@@ -1,6 +1,6 @@
 # deploy-pipeline
 
-Despliegue contenedorizado con **Docker**, infraestructura como código con **Terraform** y CI/CD con **GitHub Actions** hacia **AWS (ECS Fargate)**.
+Pipeline de despliegue con **Docker**, infraestructura como código con **Terraform** y CI/CD con **GitHub Actions** hacia **Vercel**.
 
 **Objetivo:** despliegue reproducible en **menos de 10 minutos** desde un commit a `main`, medido automáticamente en cada ejecución.
 
@@ -10,73 +10,70 @@ Despliegue contenedorizado con **Docker**, infraestructura como código con **Te
 flowchart LR
     dev[git push a main] --> CI
     subgraph CI[GitHub Actions]
-        t[Tests + lint] --> b[Build imagen<br/>tag = SHA]
-        b --> p[Push a ECR]
-        p --> d[Nueva task definition<br/>+ update service]
+        t[Lint + tests] --> c[Build y smoke test<br/>del contenedor Docker]
+        c --> b[vercel build<br/>SHA grabado en el build]
+        b --> d[vercel deploy --prod]
         d --> v[Verifica /version == SHA]
-        v --> m[Métrica commit→prod]
+        v --> m[Métrica commit → prod]
     end
-    CI -- OIDC, sin llaves --> AWS
-    subgraph AWS[AWS]
-        ecr[(ECR)] --> ecs[ECS Fargate]
-        alb[ALB :80] --> ecs
-        ecs --> cw[CloudWatch Logs]
-    end
-    user[Usuario] --> alb
+    tf[Terraform] -.crea el proyecto.-> V
+    CI --> V[Vercel<br/>FastAPI como Vercel Function]
+    user[Usuario] --> V
 ```
 
 | Pieza | Decisión | Por qué |
 |---|---|---|
-| Imagen | Multi-stage, `python:3.12-slim`, usuario sin root, `HEALTHCHECK` | Imagen chica y segura; build con caché |
-| Versionado | Tag de imagen = SHA del commit, ECR inmutable | Cada despliegue es trazable y reproducible |
-| Credenciales | GitHub OIDC → rol IAM limitado a `main` de este repo | Cero llaves de AWS guardadas en GitHub |
-| Permisos | El rol solo puede subir a este ECR y actualizar este servicio | Mínimo privilegio |
-| Despliegue | Rolling 100/200 % + circuit breaker con rollback | Sin caída; si la versión nueva falla, vuelve sola |
-| Velocidad | Caché de capas en GHA, health checks de 10 s, `deregistration_delay` de 10 s | Recorta los tiempos muertos del corte |
-| Estado TF | S3 versionado y cifrado + lock nativo (`use_lockfile`) | Sin DynamoDB |
+| App | FastAPI con `/health` y `/version` | `/version` devuelve el SHA desplegado: así el pipeline comprueba qué está sirviendo producción |
+| Contenedor | Dockerfile multi-stage, `python:3.12-slim`, sin root, `HEALTHCHECK` | Cada PR construye la imagen y la prueba; el mismo servicio corre en cualquier plataforma de contenedores |
+| Plataforma | Vercel (Python runtime) | Plan gratuito, HTTPS y dominio incluidos, despliegues atómicos |
+| IaC | Terraform con el provider `vercel/vercel` | El proyecto y sus variables viven en código, no en clics del dashboard |
+| CI/CD | GitHub Actions + Vercel CLI (`build` + `deploy --prebuilt`) | Nada llega a producción sin pasar lint, tests y el build del contenedor |
+| Despliegues duplicados | `git.deploymentEnabled: false` en `vercel.json` | Solo despliega el pipeline, no la integración automática de Git |
 | Verificación | El pipeline consulta `/version` hasta que producción sirve el SHA exacto | "Desplegado" significa que de verdad está sirviendo |
+| Rollback | `vercel rollback` o "Instant Rollback" en el dashboard | Los despliegues son inmutables; volver atrás no requiere reconstruir |
 
 ## Estructura
 
 ```
-app/                  Servicio FastAPI (/, /health, /version)
+app/main.py           Servicio FastAPI (lo detecta Vercel por tool.vercel.entrypoint)
 tests/                Pruebas con pytest
-Dockerfile            Build multi-stage
-infra/bootstrap/      Bucket S3 para el estado de Terraform (se aplica una vez)
-infra/                ECR, ECS Fargate, ALB, IAM/OIDC, CloudWatch
+Dockerfile            Build multi-stage del contenedor
+infra/main.tf         Proyecto de Vercel + variable APP_ENV
+vercel.json           Framework y desactivación de auto-deploys de Git
 .github/workflows/
-  ci.yml              Lint + tests + build y smoke test del contenedor (en PR)
-  deploy.yml          Push a main → build → ECR → ECS → verificación → métrica
+  ci.yml              Lint + tests + build y smoke test del contenedor
+  deploy.yml          Push a main → CI → vercel build/deploy → verificación → métrica
   infra.yml           terraform fmt + validate en cambios de infra/
 scripts/deploy_stats.py  Mediana / p90 / % dentro de la meta de los últimos N despliegues
 ```
 
 ## Puesta en marcha
 
-Requisitos: cuenta AWS, AWS CLI autenticado, Terraform ≥ 1.10, `gh` CLI.
+Requisitos: cuenta de Vercel (gratis), Terraform ≥ 1.6, Node.js, `gh` CLI.
 
-```bash
-# 1. Bucket para el estado (una sola vez)
-terraform -chdir=infra/bootstrap init
-terraform -chdir=infra/bootstrap apply -var="state_bucket_name=tfstate-<tu-usuario>-deploy-pipeline"
+```powershell
+# 1. Token de Vercel: vercel.com/account/tokens → crea uno y guárdalo
+$env:VERCEL_API_TOKEN = "<token>"
 
-# 2. Infraestructura
-cp infra/example.tfvars infra/terraform.tfvars   # edita github_repo
-terraform -chdir=infra init \
-  -backend-config="bucket=tfstate-<tu-usuario>-deploy-pipeline" \
-  -backend-config="region=us-east-1"
+# 2. Proyecto en Vercel con Terraform
+terraform -chdir=infra init
 terraform -chdir=infra apply
 
-# 3. Variables del repo en GitHub (salen de los outputs de Terraform)
-terraform -chdir=infra output -json github_variables \
-  | jq -r 'to_entries[] | "\(.key) \(.value)"' \
-  | while read k v; do gh variable set "$k" --body "$v"; done
+# 3. Vincular la carpeta al proyecto (crea .vercel/project.json con orgId y projectId)
+npx vercel link --yes --project deploy-pipeline --token $env:VERCEL_API_TOKEN
 
-# 4. Primer despliegue
-git commit --allow-empty -m "primer despliegue" && git push
+# 4. Secretos y variable del repo en GitHub
+$p = Get-Content .vercel/project.json | ConvertFrom-Json
+gh secret set VERCEL_TOKEN --body $env:VERCEL_API_TOKEN
+gh secret set VERCEL_ORG_ID --body $p.orgId
+gh secret set VERCEL_PROJECT_ID --body $p.projectId
+# Dominio de producción: míralo en el dashboard (Settings → Domains); suele ser
+# deploy-pipeline-<algo>.vercel.app porque deploy-pipeline.vercel.app ya puede estar tomado
+gh variable set APP_URL --body "https://<tu-dominio>.vercel.app"
+
+# 5. Primer despliegue
+git commit --allow-empty -m "primer despliegue"; git push
 ```
-
-El primer `apply` crea el servicio apuntando a un tag que aún no existe; el primer push a `main` publica la imagen real y el servicio queda sano.
 
 ## Medir el resultado
 
@@ -84,12 +81,6 @@ Cada ejecución de `deploy.yml` escribe en el resumen del job una tabla con **co
 
 ```bash
 python scripts/deploy_stats.py --repo <tu-usuario>/deploy-pipeline --last 20
-```
-
-```
-Commit → producción   mediana Xm XXs  p90 Xm XXs  máx Xm XXs
-Dentro de la meta (< 10 min): N/N (XX%)
-Tasa de éxito del pipeline: N/N (XX%)
 ```
 
 ## Probar en local
@@ -102,16 +93,8 @@ docker run -p 8000:8000 deploy-pipeline
 curl localhost:8000/version
 ```
 
-## Costo y limpieza
-
-Con 1 tarea Fargate de 0.25 vCPU / 512 MB y un ALB, el costo principal es el ALB (cobro por hora). Para no pagar de más cuando no estés mostrando el proyecto:
-
-```bash
-terraform -chdir=infra destroy
-```
-
 ## Siguientes pasos posibles
 
-- HTTPS con ACM + dominio propio en Route 53
-- Despliegue blue/green con CodeDeploy
-- Entornos `staging` y `production` con aprobación manual entre ambos
+- Despliegues de preview por PR con su propia verificación
+- Dominio propio administrado también desde Terraform (`vercel_project_domain`)
+- Mismo contenedor desplegado en AWS ECS o Cloud Run para comparar tiempos

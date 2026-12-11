@@ -28,3 +28,18 @@ def test_version_reports_commit(monkeypatch):
 def test_root_short_sha(monkeypatch):
     r = make_client(monkeypatch, sha="0123456789").get("/")
     assert r.json()["version"] == "0123456"
+
+
+def test_build_info_file(monkeypatch, tmp_path):
+    from app import main
+
+    info = main._BUILD_INFO
+    monkeypatch.delenv("GIT_SHA", raising=False)
+    info.write_text("GIT_SHA=feedface1234\nBUILD_TIME=2026-01-01T00:00:00Z\n")
+    try:
+        importlib.reload(main)
+        r = TestClient(main.app).get("/version").json()
+        assert r["git_sha"] == "feedface1234"
+        assert r["build_time"] == "2026-01-01T00:00:00Z"
+    finally:
+        info.unlink()
