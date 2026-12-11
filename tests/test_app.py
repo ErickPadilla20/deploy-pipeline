@@ -16,6 +16,7 @@ def test_health(monkeypatch):
     r = make_client(monkeypatch).get("/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
+    assert r.json()["version"] == "abc1234"
 
 
 def test_version_reports_commit(monkeypatch):

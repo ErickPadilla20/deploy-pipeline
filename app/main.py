@@ -54,7 +54,7 @@ def root():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "uptime_s": round(time.time() - START_TIME, 1)}
+    return {"status": "ok", "version": GIT_SHA[:7], "uptime_s": round(time.time() - START_TIME, 1)}
 
 
 @app.get("/version")
