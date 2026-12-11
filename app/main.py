@@ -4,6 +4,7 @@ Expone el SHA del commit desplegado para que el pipeline pueda verificar
 que la versión en producción es exactamente la del commit que la disparó.
 El mismo código corre en Docker (uvicorn) y en Vercel (Python runtime).
 """
+
 import os
 import time
 from pathlib import Path

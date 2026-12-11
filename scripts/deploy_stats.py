@@ -7,6 +7,7 @@ mediana, p90, máximo y % de despliegues dentro de la meta (< 10 min).
 Uso:  python scripts/deploy_stats.py --repo TU_USUARIO/deploy-pipeline --last 20
 Requiere: gh CLI autenticado.
 """
+
 import argparse
 import json
 import statistics
@@ -40,8 +41,20 @@ def main() -> int:
     ap.add_argument("--last", type=int, default=20)
     args = ap.parse_args()
 
-    runs = json.loads(gh("run", "list", "-R", args.repo, "--workflow", "deploy.yml",
-                         "--limit", str(args.last), "--json", "databaseId,conclusion,headSha"))
+    runs = json.loads(
+        gh(
+            "run",
+            "list",
+            "-R",
+            args.repo,
+            "--workflow",
+            "deploy.yml",
+            "--limit",
+            str(args.last),
+            "--json",
+            "databaseId,conclusion,headSha",
+        )
+    )
     if not runs:
         print("No hay ejecuciones de deploy.yml todavía.")
         return 1
@@ -51,8 +64,17 @@ def main() -> int:
         for run in runs:
             dest = Path(tmp) / str(run["databaseId"])
             try:
-                gh("run", "download", str(run["databaseId"]), "-R", args.repo, "-D", str(dest),
-                   "-p", "deploy-metrics-*")
+                gh(
+                    "run",
+                    "download",
+                    str(run["databaseId"]),
+                    "-R",
+                    args.repo,
+                    "-D",
+                    str(dest),
+                    "-p",
+                    "deploy-metrics-*",
+                )
             except subprocess.CalledProcessError:
                 continue  # run sin artefacto (p. ej. falló antes de medir)
             for f in dest.rglob("deploy-metrics.json"):
@@ -68,10 +90,14 @@ def main() -> int:
     pipe = [m["pipeline_seconds"] for m in ok]
     within = sum(1 for s in c2p if s <= GOAL_SECONDS)
 
-    print(f"Commit → producción   mediana {fmt(statistics.median(c2p))}  "
-          f"p90 {fmt(percentile(c2p, 0.9))}  máx {fmt(max(c2p))}")
-    print(f"Pipeline → producción mediana {fmt(statistics.median(pipe))}  "
-          f"p90 {fmt(percentile(pipe, 0.9))}  máx {fmt(max(pipe))}")
+    print(
+        f"Commit → producción   mediana {fmt(statistics.median(c2p))}  "
+        f"p90 {fmt(percentile(c2p, 0.9))}  máx {fmt(max(c2p))}"
+    )
+    print(
+        f"Pipeline → producción mediana {fmt(statistics.median(pipe))}  "
+        f"p90 {fmt(percentile(pipe, 0.9))}  máx {fmt(max(pipe))}"
+    )
     print(f"Dentro de la meta (< 10 min): {within}/{len(ok)} ({100 * within / len(ok):.0f}%)")
     print(f"Tasa de éxito del pipeline: {len(ok)}/{total} ({100 * len(ok) / total:.0f}%)")
     return 0
