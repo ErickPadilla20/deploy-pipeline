@@ -1,0 +1,129 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "infra/**"]
+  workflow_dispatch:
+
+# Un despliegue a la vez; uno nuevo no cancela al que está en curso
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC hacia AWS
+  actions: read   # leer la hora de inicio del run para las métricas
+
+jobs:
+  quality-gate:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Credenciales AWS (OIDC, sin llaves)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login a ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build & push de la imagen (tag = SHA del commit)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Descargar task definition actual
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "${{ vars.TASK_FAMILY }}" \
+            --query taskDefinition > task-definition.json
+
+      - name: Apuntar la task definition a la nueva imagen
+        id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: app
+          image: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+
+      - name: Desplegar en ECS y esperar estabilidad
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          cluster: ${{ vars.ECS_CLUSTER }}
+          service: ${{ vars.ECS_SERVICE }}
+          wait-for-service-stability: true
+          wait-for-minutes: 9
+
+      - name: Verificar que producción sirve ESTE commit
+        run: |
+          for i in $(seq 1 30); do
+            served=$(curl -fsS "${{ vars.APP_URL }}/version" | jq -r .git_sha || true)
+            echo "intento $i: producción sirve ${served:-<sin respuesta>}"
+            if [ "$served" = "${{ github.sha }}" ]; then exit 0; fi
+            sleep 5
+          done
+          echo "::error::Producción no sirve ${{ github.sha }}"
+          exit 1
+
+      - name: Medir tiempo commit → producción
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_TS: ${{ github.event.head_commit.timestamp }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          end=$(date -u +%s)
+          run_start=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .run_started_at)
+          start_run=$(date -u -d "$run_start" +%s)
+          pipeline_s=$((end - start_run))
+          if [ -n "$COMMIT_TS" ]; then
+            commit_s=$((end - $(date -u -d "$COMMIT_TS" +%s)))
+          else
+            commit_s=$pipeline_s   # workflow_dispatch: no hay timestamp de commit
+          fi
+          verdict=$([ "$commit_s" -le 600 ] && echo "✅ dentro de la meta" || echo "❌ fuera de la meta")
+          {
+            echo "## Métrica de despliegue"
+            echo "| Métrica | Valor |"
+            echo "|---|---|"
+            echo "| Commit | \`${GITHUB_SHA::7}\` |"
+            echo "| Estado | $JOB_STATUS |"
+            echo "| Inicio del pipeline → producción | $((pipeline_s/60))m $((pipeline_s%60))s |"
+            echo "| Commit → producción | $((commit_s/60))m $((commit_s%60))s |"
+            echo "| Meta (< 10 min) | $verdict |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '{"sha":"%s","status":"%s","pipeline_seconds":%d,"commit_to_prod_seconds":%d}\n' \
+            "$GITHUB_SHA" "$JOB_STATUS" "$pipeline_s" "$commit_s" > deploy-metrics.json
+          cat deploy-metrics.json
+
+      - name: Guardar métrica
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-metrics-${{ github.sha }}
+          path: deploy-metrics.json
+          retention-days: 90
