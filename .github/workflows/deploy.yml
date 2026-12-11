@@ -16,19 +16,30 @@ permissions:
   actions: read # leer la hora de inicio del run para las métricas
 
 env:
-  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+  PROJECT_NAME: deploy-pipeline
 
 jobs:
   quality-gate:
     uses: ./.github/workflows/ci.yml
 
+  # Corre en paralelo con las pruebas: deja el proyecto de Vercel como dice infra/
+  infra:
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_API_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: bash infra/reconcile.sh "$PROJECT_NAME"
+
   deploy:
-    needs: quality-gate
+    needs: [quality-gate, infra]
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: ${{ vars.APP_URL }}
+      url: ${{ steps.deploy.outputs.deployment_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,8 +59,10 @@ jobs:
           printf 'GIT_SHA=%s\nBUILD_TIME=%s\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > app/build_info.txt
           cat app/build_info.txt
 
-      - name: Traer configuración del proyecto
-        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+      - name: Vincular y traer configuración del proyecto
+        run: |
+          vercel link --yes --project "$PROJECT_NAME" --token=${{ secrets.VERCEL_TOKEN }}
+          vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
 
       - name: Build
         run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
@@ -62,15 +75,21 @@ jobs:
           echo "Deployment: $url"
 
       - name: Verificar que producción sirve ESTE commit
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment_url }}
+          APP_URL: ${{ vars.APP_URL }}
         run: |
-          for i in $(seq 1 30); do
-            served=$(curl -fsS "${{ vars.APP_URL }}/version" | jq -r .git_sha || true)
-            echo "intento $i: producción sirve ${served:-<sin respuesta>}"
-            if [ "$served" = "$GITHUB_SHA" ]; then exit 0; fi
-            sleep 5
-          done
-          echo "::error::Producción no sirve $GITHUB_SHA"
-          exit 1
+          check() {
+            for i in $(seq 1 30); do
+              served=$(curl -fsS "$1/version" | jq -r .git_sha || true)
+              echo "$1 → ${served:-<sin respuesta>} (intento $i)"
+              [ "$served" = "$GITHUB_SHA" ] && return 0
+              sleep 5
+            done
+            echo "::error::$1 no sirve $GITHUB_SHA"; return 1
+          }
+          check "$DEPLOYMENT_URL"
+          if [ -n "$APP_URL" ]; then check "$APP_URL"; fi
 
       - name: Medir tiempo commit → producción
         if: always()

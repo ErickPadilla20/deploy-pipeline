@@ -1,11 +1,9 @@
 # Infraestructura del proyecto en Vercel como código.
 #
-#   $env:VERCEL_API_TOKEN = "<token>"      # PowerShell (bash: export VERCEL_API_TOKEN=...)
-#   terraform -chdir=infra init
-#   terraform -chdir=infra apply
-#
-# El estado queda local (infra/terraform.tfstate, ignorado por git): para un
-# proyecto personal es suficiente. Para equipo, usar un backend remoto.
+# La aplica el pipeline (infra/reconcile.sh) en cada despliegue: si el proyecto ya
+# existe lo importa y luego hace `apply`, así no hace falta un backend de estado
+# remoto y cualquier cambio manual en el dashboard se revierte al estado del código.
+# Token: variable de entorno VERCEL_API_TOKEN.
 
 terraform {
   required_version = ">= 1.6"
@@ -36,21 +34,13 @@ variable "team_id" {
 resource "vercel_project" "app" {
   name = var.project_name
 
-  # Producción pública; los previews quedan protegidos
+  # Demo pública: sin login de Vercel en ningún despliegue, para que el pipeline
+  # pueda verificar la URL exacta de cada despliegue
   vercel_authentication = {
-    deployment_type = "standard_protection_new"
+    deployment_type = "none"
   }
 }
 
-resource "vercel_project_environment_variable" "app_env" {
-  project_id = vercel_project.app.id
-  key        = "APP_ENV"
-  value      = "production"
-  target     = ["production"]
-  sensitive  = false
-}
-
 output "project_id" {
-  description = "Va en el secreto VERCEL_PROJECT_ID de GitHub"
-  value       = vercel_project.app.id
+  value = vercel_project.app.id
 }

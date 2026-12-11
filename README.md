@@ -26,7 +26,7 @@ flowchart LR
 | App | FastAPI con `/health` y `/version` | `/version` devuelve el SHA desplegado: así el pipeline comprueba qué está sirviendo producción |
 | Contenedor | Dockerfile multi-stage, `python:3.12-slim`, sin root, `HEALTHCHECK` | Cada PR construye la imagen y la prueba; el mismo servicio corre en cualquier plataforma de contenedores |
 | Plataforma | Vercel (Python runtime) | Plan gratuito, HTTPS y dominio incluidos, despliegues atómicos |
-| IaC | Terraform con el provider `vercel/vercel` | El proyecto y sus variables viven en código, no en clics del dashboard |
+| IaC | Terraform con el provider `vercel/vercel`, aplicado en cada despliegue | El proyecto vive en código; sin backend remoto: el script importa el proyecto si ya existe y converge con `apply` |
 | CI/CD | GitHub Actions + Vercel CLI (`build` + `deploy --prebuilt`) | Nada llega a producción sin pasar lint, tests y el build del contenedor |
 | Despliegues duplicados | `git.deploymentEnabled: false` en `vercel.json` | Solo despliega el pipeline, no la integración automática de Git |
 | Verificación | El pipeline consulta `/version` hasta que producción sirve el SHA exacto | "Desplegado" significa que de verdad está sirviendo |
@@ -38,7 +38,8 @@ flowchart LR
 app/main.py           Servicio FastAPI (lo detecta Vercel por tool.vercel.entrypoint)
 tests/                Pruebas con pytest
 Dockerfile            Build multi-stage del contenedor
-infra/main.tf         Proyecto de Vercel + variable APP_ENV
+infra/main.tf         Proyecto de Vercel
+infra/reconcile.sh    Import + apply sin backend de estado remoto
 vercel.json           Framework y desactivación de auto-deploys de Git
 .github/workflows/
   ci.yml              Lint + tests + build y smoke test del contenedor
@@ -49,31 +50,15 @@ scripts/deploy_stats.py  Mediana / p90 / % dentro de la meta de los últimos N d
 
 ## Puesta en marcha
 
-Requisitos: cuenta de Vercel (gratis), Terraform ≥ 1.6, Node.js, `gh` CLI.
+Solo hace falta **un secreto**; Terraform y el despliegue corren dentro de GitHub Actions.
 
-```powershell
-# 1. Token de Vercel: vercel.com/account/tokens → crea uno y guárdalo
-$env:VERCEL_API_TOKEN = "<token>"
-
-# 2. Proyecto en Vercel con Terraform
-terraform -chdir=infra init
-terraform -chdir=infra apply
-
-# 3. Vincular la carpeta al proyecto (crea .vercel/project.json con orgId y projectId)
-npx vercel link --yes --project deploy-pipeline --token $env:VERCEL_API_TOKEN
-
-# 4. Secretos y variable del repo en GitHub
-$p = Get-Content .vercel/project.json | ConvertFrom-Json
-gh secret set VERCEL_TOKEN --body $env:VERCEL_API_TOKEN
-gh secret set VERCEL_ORG_ID --body $p.orgId
-gh secret set VERCEL_PROJECT_ID --body $p.projectId
-# Dominio de producción: míralo en el dashboard (Settings → Domains); suele ser
-# deploy-pipeline-<algo>.vercel.app porque deploy-pipeline.vercel.app ya puede estar tomado
-gh variable set APP_URL --body "https://<tu-dominio>.vercel.app"
-
-# 5. Primer despliegue
-git commit --allow-empty -m "primer despliegue"; git push
-```
+1. Crea una cuenta gratuita en Vercel y un token en **vercel.com/account/tokens**.
+2. En el repo de GitHub: **Settings → Secrets and variables → Actions → New repository secret** → `VERCEL_TOKEN`.
+3. Haz push a `main` (o corre el workflow *Deploy* a mano). El pipeline:
+   - corre lint, pruebas y el build del contenedor;
+   - en paralelo, `infra/reconcile.sh` crea o importa el proyecto de Vercel y aplica Terraform;
+   - construye, despliega a producción y verifica que la URL sirva el SHA del commit.
+4. Opcional: crea la variable `APP_URL` con el dominio de producción (`https://<proyecto>.vercel.app`) para que también se verifique.
 
 ## Medir el resultado
 
